@@ -332,3 +332,44 @@ async fn inline_agent_outcome_reports_unsaved_changes_and_restores_hidden_marker
     ));
     assert!(blocks.iter().any(|block| matches!(block, HistoryBlock::Diff { before, after, .. } if before == "old\n" && after == "applied but unsaved\n")));
 }
+
+#[tokio::test]
+async fn history_links_to_the_surviving_line_after_a_trailing_deletion() {
+    let root = tempfile::tempdir().unwrap();
+    let mut editor = fixture(root.path());
+    fs::write(root.path().join("second.rs"), "keep\ndrop\n").unwrap();
+    start(&mut editor, "agent", "turn-1");
+    assert_eq!(
+        write(&mut editor, "agent", "second.rs", "keep\n").await["saved"],
+        true
+    );
+    let turn = editor.inline_history.turn("inline-request").unwrap();
+    let blocks = editor.inline_agent_history_blocks(turn, HistoryView::Changes, root.path());
+    let link = blocks.iter().find_map(|block| match block {
+        HistoryBlock::FileLink { line, .. } => Some(*line),
+        _ => None,
+    });
+    assert_eq!(link, Some(1));
+}
+
+#[tokio::test]
+async fn creation_excludes_the_placeholder_and_repeating_a_write_keeps_the_same_history() {
+    let root = tempfile::tempdir().unwrap();
+    let mut editor = fixture(root.path());
+    start(&mut editor, "agent", "turn-1");
+    for (name, text) in [("empty.txt", ""), ("new.txt", "first\nlast")] {
+        let result = write(&mut editor, "agent", name, text).await;
+        assert_eq!(result["saved"], true);
+        assert_eq!(fs::read_to_string(root.path().join(name)).unwrap(), text);
+        let file = outcome(&editor).files.last().unwrap();
+        assert!(file.created);
+        assert!(file.path.ends_with(name));
+        assert_eq!(file.edits[0].before, "");
+        assert_eq!(file.edits[0].after, text);
+        let previous = outcome(&editor).clone();
+        let repeat = write(&mut editor, "agent", name, text).await;
+        assert_eq!(repeat["changed"], false);
+        assert_eq!(outcome(&editor), &previous);
+        outcome(&editor).validate().unwrap();
+    }
+}
